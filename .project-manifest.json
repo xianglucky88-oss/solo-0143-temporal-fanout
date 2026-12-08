@@ -22,9 +22,11 @@
         "temporalfanout/plans.py",
         "temporalfanout/seeding.py",
         "temporalfanout/draw.py",
+        "temporalfanout/policy.py",
         "temporalfanout/expansion.py",
         "temporalfanout/sampler.py",
-        "temporalfanout/frontier.py"
+        "temporalfanout/frontier.py",
+        "temporalfanout/expectation.py"
       ]
     },
     {
@@ -36,7 +38,8 @@
         "temporalfanout/blocks.py",
         "temporalfanout/materialize.py",
         "temporalfanout/sampled.py",
-        "temporalfanout/roots.py"
+        "temporalfanout/roots.py",
+        "temporalfanout/audit.py"
       ]
     },
     {
@@ -249,6 +252,57 @@
       "success": "删除时刻可读旧值，严格之后拒绝缺失",
       "failure": "旧快照仍保留历史特征",
       "verification": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "id": "recency",
+      "name": "近期优先的无偏邻域抽样与概率核对",
+      "entry": "Sampler.sample",
+      "module_ids": [
+        "sampling",
+        "mapping",
+        "aggregation",
+        "runtime"
+      ],
+      "steps": [
+        "以 mode='recency' 按跳无放回抽取并构造时间单调的入样概率",
+        "交付结果携带每入样事件的邻域入样概率与事件总数"
+      ],
+      "success": "超预算且时刻不同的邻域最新事件概率严格大于最早事件，所有合法事件概率为正",
+      "failure": "未知模式或非法强度被拒绝，均匀模式输出保持不变",
+      "verification": "python3 -B -m scripts.verify recency"
+    },
+    {
+      "id": "unbiased",
+      "name": "近期加权聚合的期望无偏性",
+      "entry": "embed",
+      "module_ids": [
+        "sampling",
+        "aggregation"
+      ],
+      "steps": [
+        "枚举系统抽样设计的相位分布并逐场景运行生产聚合",
+        "质量加权期望与严格因果全邻域参考逐分量比较"
+      ],
+      "success": "单跳与两跳期望对全邻域参考每分量绝对误差不超过 1e-10",
+      "failure": "预算为零或特征缺失时沿用既有边界",
+      "verification": "python3 -B -m scripts.verify unbiased"
+    },
+    {
+      "id": "delivery",
+      "name": "脱离原图凭交付结果重现聚合",
+      "entry": "SampledGraph",
+      "module_ids": [
+        "mapping",
+        "aggregation",
+        "runtime"
+      ],
+      "steps": [
+        "导出含入样概率、事件总数与 HT 权重的 JSON 交付",
+        "仅用交付块与特征表独立重放逐层聚合"
+      ],
+      "success": "独立重建向量与内置 embed 一致",
+      "failure": "交付元数据与抽样表不一致时核对失败",
+      "verification": "python3 -B -m scripts.verify delivery"
     }
   ],
   "complexity": {
@@ -262,7 +316,9 @@
       "迟到修正的读者隔离",
       "边撤回失败时保留整批状态",
       "历史视图分页续读",
-      "特征删除的时间边界"
+      "特征删除的时间边界",
+      "近期优先的时间单调入样概率设计",
+      "Horvitz-Thompson 无偏加权聚合与交付审计"
     ]
   }
 }

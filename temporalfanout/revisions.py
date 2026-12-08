@@ -34,8 +34,11 @@ class RevisionView:
     features: FeatureHistory
     identity: UUID = field(default_factory=uuid4, init=False, repr=False, compare=False)
 
-    def loader(self, fanouts, *, seed=0, self_weight=0.5):
-        return BatchLoader(Sampler(self.graph, fanouts, seed), self.features, self_weight)
+    def loader(self, fanouts, *, seed=0, self_weight=0.5, mode='uniform', recency_strength=2.0):
+        return BatchLoader(
+            Sampler(self.graph, fanouts, seed, mode=mode, recency_strength=recency_strength),
+            self.features, self_weight,
+        )
 
 
 class TemporalLedger:

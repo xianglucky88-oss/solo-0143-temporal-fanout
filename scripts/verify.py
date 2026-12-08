@@ -147,7 +147,211 @@ def feature_tombstone():
     return {'last_visible_cutoff': 1, 'masked_after': 1}
 
 
-WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate, 'partition': partition}
+def recency():
+    """Recency-priority mode: monotone inclusion probabilities, replay and isolation."""
+    from temporalfanout import AuditTrail, BatchLoader, Context, Fanouts, Sampler, embed
+    from temporalfanout.fixtures import recency_fixture
+
+    graph, features, roots = recency_fixture()
+    root = roots[0]
+    fanouts = Fanouts((2, 2))
+    sampler = Sampler(graph, fanouts, seed=11, mode='recency')
+    sample = sampler.sample([root])
+    replay = Sampler(graph, fanouts, seed=11, mode='recency').sample([root])
+    assert sample == replay
+    assert embed(sample, features) == embed(replay, features)
+
+    nb = next(audit for audit in sample.neighborhoods
+              if audit.depth == 0 and audit.target == root)
+    times = [graph.endpoint(position)[1] for position in nb.positions]
+    earliest = times.index(min(times))
+    latest = len(times) - 1 - times[::-1].index(max(times))
+    assert nb.size == 5 and nb.budget == 2 and len(nb.probabilities) == 5
+    assert all(probability > 0.0 for probability in nb.probabilities)
+    assert nb.probabilities[latest] > nb.probabilities[earliest]
+    assert abs(sum(nb.probabilities) - 2.0) < 1e-12
+    for record in sample.event_audits:
+        table = next(audit for audit in sample.neighborhoods
+                     if audit.depth == record.depth and audit.target == record.target)
+        assert record.inclusion_probability == table.probability_at(record.position)
+        assert record.neighborhood_size == table.size and record.budget == table.budget
+        assert record.ht_weight == 1.0 / (table.size * record.inclusion_probability)
+
+    seeds = 800
+    frequencies = [0] * nb.size
+    for seed in range(seeds):
+        drawn = Sampler(graph, fanouts, seed=seed, mode='recency').sample([root])
+        row = drawn.neighborhoods[0]
+        assert row.depth == 0 and row.target == root and len(row.selected) == 2
+        assert len(set(row.selected)) == 2
+        assert tuple(row.probabilities) == tuple(nb.probabilities)
+        for position_index, position in enumerate(row.positions):
+            if position in row.selected:
+                frequencies[position_index] += 1
+    empirical = [count / seeds for count in frequencies]
+    assert all(abs(observed - reported) < 0.12
+               for observed, reported in zip(empirical, nb.probabilities, strict=True))
+
+    batch_roots = [Context(1, 100), Context(1, 50), Context(1, 100), Context(3, 20), Context(2, 10)]
+
+    def flattened(batch_size):
+        loader = BatchLoader(Sampler(graph, fanouts, seed=42, mode='recency'), features)
+        return tuple(vector for batch in loader.run(batch_roots, batch_size) for vector in batch.vectors)
+
+    assert flattened(1) == flattened(3) == flattened(5)
+
+    order_a = [Context(1, 100), Context(1, 50), Context(3, 20)]
+    order_b = [Context(3, 20), Context(1, 100), Context(1, 50)]
+
+    def by_context(order):
+        drawn = Sampler(graph, Fanouts((2, 2)), seed=99, mode='recency').sample(order)
+        return dict(zip(order, embed(drawn, features), strict=True))
+
+    mapped_a, mapped_b = by_context(order_a), by_context(order_b)
+    assert all(all(abs(a - b) < 1e-15 for a, b in zip(mapped_a[ctx], mapped_b[ctx]))
+               for ctx in order_a)
+
+    uniform_default = Sampler(graph, fanouts, seed=11).sample([root])
+    uniform_explicit = Sampler(graph, fanouts, seed=11, mode='uniform').sample([root])
+    assert uniform_default == uniform_explicit
+    assert all(not block.weighted for block in uniform_default.blocks)
+
+    trail = AuditTrail(sample)
+    assert trail.neighborhood(1, 100, depth=0).size == 5
+    first = trail.event(nb.selected[0], node=1, cutoff=100, depth=0)
+    assert first.inclusion_probability > 0 and first.neighborhood_size == 5
+    assert trail.reproduce(features) == embed(sample, features)
+
+    return {
+        'pi_by_time': [{'time': time, 'probability': probability}
+                       for time, probability in zip(times, nb.probabilities, strict=True)],
+        'latest_gt_earliest': nb.probabilities[latest] > nb.probabilities[earliest],
+        'all_positive': all(p > 0 for p in nb.probabilities),
+        'empirical_frequencies': empirical,
+        'replay_equal': True,
+        'batch_size_invariant': True,
+        'order_invariant': True,
+        'uniform_mode_unchanged': True,
+        'audit_records': len(sample.event_audits),
+    }
+
+
+def unbiased():
+    """Exact expectation of recency aggregation equals the strict causal full reference."""
+    from temporalfanout import Fanouts, RecencyPolicy, Sampler, embed, enumerated_expected_embed
+    from temporalfanout.fixtures import recency_fixture
+
+    graph, features, roots = recency_fixture()
+    root = roots[0]
+    policy = RecencyPolicy(2.0)
+
+    def reference(sizes):
+        full = Sampler(graph, Fanouts(sizes), seed=0, mode='uniform').sample([root])
+        return embed(full, features, 0.5)
+
+    def expectation(sizes):
+        expected, mass = enumerated_expected_embed(
+            graph, [root], Fanouts(sizes), features, 0.5, policy)
+        assert abs(mass - 1.0) < 1e-9, mass
+        return expected[0]
+
+    errors = {}
+    for label, sizes in (('single_hop', (2,)), ('two_hop', (2, 2)),
+                         ('two_hop_mixed', (1, 2)), ('two_hop_small', (1, 1))):
+        expected = expectation(sizes)
+        full = reference(tuple(64 for _ in sizes))[0]
+        error = max(abs(a - b) for a, b in zip(expected, full, strict=True))
+        errors[label] = error
+        assert error <= 1e-10, (label, error, expected, full)
+
+    seeds = 2000
+    accumulator = None
+    for seed in range(seeds):
+        drawn = Sampler(graph, Fanouts((2, 2)), seed=seed, mode='recency').sample([root])
+        vector = embed(drawn, features, 0.5)[0]
+        accumulator = vector if accumulator is None else tuple(
+            value + component for value, component in zip(accumulator, vector, strict=True))
+    monte_carlo_mean = tuple(value / seeds for value in accumulator)
+    reference_two = reference((64, 64))[0]
+    mc_error = max(abs(a - b) for a, b in zip(monte_carlo_mean, reference_two, strict=True))
+    assert mc_error < 0.15, mc_error
+
+    return {
+        'max_abs_error': errors,
+        'tolerance': 1e-10,
+        'monte_carlo_seeds': seeds,
+        'monte_carlo_mean_error_loose_sanity': mc_error,
+        'monte_carlo_mean': monte_carlo_mean,
+        'full_reference': reference_two,
+    }
+
+
+def delivery():
+    """A graph-detached consumer rebuilds the built-in vectors from delivery fields."""
+    import json
+    from math import fsum
+
+    from temporalfanout import (AuditTrail, Fanouts, Sampler, delivery_json,
+                                delivery_payload, embed)
+    from temporalfanout.fixtures import recency_fixture
+
+    graph, features, roots = recency_fixture()
+    sample = Sampler(graph, Fanouts((2, 2)), seed=11, mode='recency').sample([roots[0]])
+    payload = delivery_payload(sample)
+    encoded = delivery_json(sample)
+    decoded = json.loads(encoded)
+    assert decoded == json.loads(json.dumps(payload, sort_keys=True))
+    event_rows = [event for block in payload['blocks'] for event in block['events']]
+    assert event_rows and all(
+        event['inclusion_probability'] > 0 and event['neighborhood_size'] >= 1
+        and (event['budget'] < event['neighborhood_size']
+             or event['inclusion_probability'] == 1.0)
+        for event in event_rows
+    )
+    assert all(len(nb['selected']) == min(nb['budget'], nb['size'])
+               for nb in payload['neighborhoods'])
+    assert all('probabilities' in neighborhood and 'size' in neighborhood
+               for neighborhood in payload['neighborhoods'])
+
+    def rebuild_from_delivery(delivered, table, self_weight=0.5):
+        # Only delivered contexts/blocks and the consumer's feature table are used.
+        values = {index: table.get(context.node)
+                  for index, context in enumerate(delivered.contexts)}
+        for block in reversed(delivered.blocks):
+            updated = {}
+            for row, target in enumerate(block.targets):
+                neighbors = block.row(row)
+                own = values[target]
+                if neighbors:
+                    weights = block.row_weights(row)
+                    columns = zip(*(values[neighbor] for neighbor in neighbors), strict=True)
+                    pooled = tuple(fsum(w * value for w, value in zip(weights, column, strict=True))
+                                   for column in columns)
+                    updated[target] = tuple(
+                        self_weight * own_value + (1 - self_weight) * pooled_value
+                        for own_value, pooled_value in zip(own, pooled, strict=True))
+                else:
+                    updated[target] = own
+            values = updated
+        return tuple(values[local] for local in delivered.root_ids)
+
+    rebuilt = rebuild_from_delivery(sample, features)
+    built_in = embed(sample, features)
+    assert all(abs(a - b) < 1e-15 for a, b in zip(rebuilt[0], built_in[0], strict=True))
+    trail = AuditTrail(sample)
+    assert trail.reproduce(features) == built_in
+    return {
+        'delivered_events': len(event_rows),
+        'neighborhood_tables': len(payload['neighborhoods']),
+        'rebuild_matches_builtin': True,
+        'rebuilt_vectors': rebuilt,
+        'json_bytes': len(encoded),
+    }
+
+
+WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate,
+             'partition': partition, 'recency': recency, 'unbiased': unbiased,
+             'delivery': delivery}
 REVISION_CHECKS = {'asof': as_of_features, 'revisions': revision_isolation, 'atomic': revision_rejection,
                    'paging': keep_page_snapshot, 'tombstone': feature_tombstone}
 

@@ -20,16 +20,21 @@ class ReadPage:
 class BatchReplay:
     """Page over a fixed query and revision even after publication of newer data."""
 
-    def __init__(self, view, roots, fanouts, *, seed=0, self_weight=0.5):
+    def __init__(self, view, roots, fanouts, *, seed=0, self_weight=0.5,
+                 mode='uniform', recency_strength=2.0):
         self._roots = tuple(roots)
         if any(not isinstance(root, Context) for root in self._roots):
             raise ValueError('replay roots must be temporal contexts')
         for root in self._roots:
             view.graph.require(root.node)
         self._view = view
-        self._loader = view.loader(fanouts, seed=seed, self_weight=self_weight)
+        self._loader = view.loader(
+            fanouts, seed=seed, self_weight=self_weight,
+            mode=mode, recency_strength=recency_strength,
+        )
         # Identity is local to a particular in-memory revision view and query.
-        key = (view.identity, tuple((root.node, root.cutoff) for root in self._roots), fanouts.sizes, seed, self_weight)
+        key = (view.identity, tuple((root.node, root.cutoff) for root in self._roots),
+               fanouts.sizes, seed, self_weight, mode, recency_strength)
         self._request = sha256(repr(key).encode()).hexdigest()
 
     def read(self, *, page_size, batch_size, cursor=None):

@@ -1,5 +1,5 @@
 from .blending import blend
-from .reducers import mean_vectors
+from .reducers import mean_vectors, weighted_mean_vectors
 
 
 def apply_layer(block, incoming, self_weight):
@@ -8,7 +8,13 @@ def apply_layer(block, incoming, self_weight):
         neighbors = block.row(row)
         own = incoming[target]
         if neighbors:
-            pooled = mean_vectors([incoming[neighbor] for neighbor in neighbors])
+            if block.weighted:
+                weights = block.row_weights(row)
+                pooled = weighted_mean_vectors(
+                    [incoming[neighbor] for neighbor in neighbors], weights
+                )
+            else:
+                pooled = mean_vectors([incoming[neighbor] for neighbor in neighbors])
             next_vectors[target] = blend(own, pooled, self_weight)
         else:
             next_vectors[target] = own

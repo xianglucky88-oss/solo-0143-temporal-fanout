@@ -47,6 +47,18 @@
     {
       "workflow_id": "tombstone",
       "command": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "workflow_id": "recency",
+      "command": "python3 -B -m scripts.verify recency"
+    },
+    {
+      "workflow_id": "unbiased",
+      "command": "python3 -B -m scripts.verify unbiased"
+    },
+    {
+      "workflow_id": "delivery",
+      "command": "python3 -B -m scripts.verify delivery"
     }
   ]
 }
