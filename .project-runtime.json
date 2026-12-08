@@ -27,6 +27,26 @@
     {
       "workflow_id": "partition",
       "command": "python3 -B -m scripts.verify partition"
+    },
+    {
+      "workflow_id": "asof",
+      "command": "python3 -B -m scripts.verify asof"
+    },
+    {
+      "workflow_id": "revisions",
+      "command": "python3 -B -m scripts.verify revisions"
+    },
+    {
+      "workflow_id": "atomic",
+      "command": "python3 -B -m scripts.verify atomic"
+    },
+    {
+      "workflow_id": "paging",
+      "command": "python3 -B -m scripts.verify paging"
+    },
+    {
+      "workflow_id": "tombstone",
+      "command": "python3 -B -m scripts.verify tombstone"
     }
   ]
 }

@@ -8,3 +8,9 @@ from .plans import Fanouts
 from .sampler import Sampler
 
 __all__ = ['BatchLoader', 'Context', 'Edge', 'Fanouts', 'FeatureTable', 'Sampler', 'TemporalGraph', 'embed']
+
+from .feature_history import FeatureUpdate
+from .replay_batches import BatchReplay, ReadCursor
+from .revisions import EdgeUpdate, StaleRevision, TemporalLedger
+
+__all__ += ['BatchReplay', 'EdgeUpdate', 'FeatureUpdate', 'ReadCursor', 'StaleRevision', 'TemporalLedger']

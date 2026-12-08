@@ -63,6 +63,15 @@
         "temporalfanout/batch.py",
         "temporalfanout/loader.py"
       ]
+    },
+    {
+      "id": "revisions",
+      "responsibility": "图和特征的原子修订及绑定快照的回放",
+      "paths": [
+        "temporalfanout/feature_history.py",
+        "temporalfanout/revisions.py",
+        "temporalfanout/replay_batches.py"
+      ]
     }
   ],
   "workflows": [
@@ -155,6 +164,91 @@
       "success": "同一个种子上下文在不同批尺寸下得到相同向量",
       "failure": "非法批尺寸拒绝，空输入返回零批",
       "verification": "python3 -B -m scripts.verify partition"
+    },
+    {
+      "id": "asof",
+      "name": "按根上下文读取特征",
+      "entry": "RevisionView.loader",
+      "module_ids": [
+        "revisions",
+        "runtime",
+        "aggregation"
+      ],
+      "steps": [
+        "同节点使用两个 cutoff 采样和聚合",
+        "各根按自身窗口选择特征"
+      ],
+      "success": "各根按自身窗口选择特征",
+      "failure": "排除恰好等于 cutoff 的版本",
+      "verification": "python3 -B -m scripts.verify asof"
+    },
+    {
+      "id": "revisions",
+      "name": "迟到修正的读者隔离",
+      "entry": "TemporalLedger.commit",
+      "module_ids": [
+        "revisions",
+        "graph",
+        "aggregation"
+      ],
+      "steps": [
+        "在同一事务替换某条边及相关特征",
+        "新旧读者得到各自修订的聚合结果"
+      ],
+      "success": "新旧读者得到各自修订的聚合结果",
+      "failure": "旧读者不得看到新内容",
+      "verification": "python3 -B -m scripts.verify revisions"
+    },
+    {
+      "id": "atomic",
+      "name": "边撤回失败时保留整批状态",
+      "entry": "TemporalLedger.commit",
+      "module_ids": [
+        "revisions",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "同时提交合法撤回和宽度错误的特征",
+        "保持原修订及邻接表"
+      ],
+      "success": "保持原修订及邻接表",
+      "failure": "陈旧提交或无效特征使整批失败",
+      "verification": "python3 -B -m scripts.verify atomic"
+    },
+    {
+      "id": "paging",
+      "name": "历史视图分页续读",
+      "entry": "BatchReplay.read",
+      "module_ids": [
+        "revisions",
+        "runtime",
+        "mapping"
+      ],
+      "steps": [
+        "读首段后发布新修订并淘汰历史索引",
+        "旧视图可继续剩余页且向量保持一致"
+      ],
+      "success": "旧视图可继续剩余页且向量保持一致",
+      "failure": "游标拒绝绑定到不同的修订或查询",
+      "verification": "python3 -B -m scripts.verify paging"
+    },
+    {
+      "id": "tombstone",
+      "name": "特征删除的时间边界",
+      "entry": "FeatureHistory.get_for",
+      "module_ids": [
+        "revisions",
+        "aggregation",
+        "sampling"
+      ],
+      "steps": [
+        "提交带生效时间的删除记录",
+        "删除时刻可读旧值，严格之后拒绝缺失"
+      ],
+      "success": "删除时刻可读旧值，严格之后拒绝缺失",
+      "failure": "旧快照仍保留历史特征",
+      "verification": "python3 -B -m scripts.verify tombstone"
     }
   ],
   "complexity": {
@@ -163,7 +257,12 @@
       "按跳预算与时间递减的邻域抽样",
       "多根局部图与时间上下文映射",
       "按层局部图聚合",
-      "批次切分与稳定采样"
+      "批次切分与稳定采样",
+      "按根上下文读取特征",
+      "迟到修正的读者隔离",
+      "边撤回失败时保留整批状态",
+      "历史视图分页续读",
+      "特征删除的时间边界"
     ]
   }
 }

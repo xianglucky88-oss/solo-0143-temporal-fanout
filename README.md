@@ -43,3 +43,19 @@ for batch in loader.run([Context(10, 5), Context(50, 1), Context(10, 6)], 2):
 | `BatchLoader.run` | 同一个种子上下文在不同批尺寸下得到相同向量 | 非法批尺寸拒绝，空输入返回零批 |
 
 `python3 -B -m scripts.verify <workflow>` 可独立运行一个工作流。完整接口、数据契约和验证边界见 [PROJECT_SPEC.md](PROJECT_SPEC.md)。独立测试套件暂缓，仓库提供生产接口的有界工作流检查。
+
+### 快照隔离与时态回放
+
+```python
+from temporalfanout import BatchReplay, Context, Edge, EdgeUpdate, Fanouts, FeatureUpdate, TemporalLedger
+
+ledger = TemporalLedger([10, 20], feature_width=1, retain=2)
+view = ledger.commit(expected=0, edges=[EdgeUpdate("transfer", Edge(10, 20, 2))],
+                     features=[FeatureUpdate(10, 0, (1,)), FeatureUpdate(20, 0, (3,))])
+reader = BatchReplay(view, [Context(10, 4), Context(10, 5)], Fanouts((1,)))
+page = reader.read(page_size=1, batch_size=1)
+ledger.commit(expected=view.revision, edges=[EdgeUpdate("transfer", None)])
+remaining = reader.read(page_size=1, batch_size=1, cursor=page.next_cursor)
+```
+
+修订同时包含事件边与特征，失败不发布部分改动。查询使用严格早于 `cutoff` 的边和特征版本。`retain` 约束可查询的历史索引，已取得的视图仍可使用。页游标绑定当前进程的修订视图、根序列及采样配置。
