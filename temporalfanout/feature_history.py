@@ -7,6 +7,19 @@ from .vectors import feature_vector
 
 
 @dataclass(frozen=True)
+class SelectedFeature:
+    """A physical feature version selected by strict as-of cutoff."""
+
+    node: int
+    effective: int
+    vector: tuple[float, ...]
+
+    @property
+    def key(self):
+        return (self.node, self.effective)
+
+
+@dataclass(frozen=True)
 class FeatureUpdate:
     node: int
     effective: int
@@ -32,9 +45,17 @@ class FeatureHistory:
             histories[node] = tuple(tick for tick, _ in ordered), tuple(value for _, value in ordered)
         self._histories = MappingProxyType(histories)
 
-    def get_for(self, context):
+    def select(self, context):
+        """Return the :class:`SelectedFeature` visible strictly before ``context.cutoff``.
+
+        Versions effective at or after the cutoff are excluded, so an exactly
+        equal-time version never contributes.
+        """
         ticks, values = self._histories.get(context.node, ((), ()))
         position = bisect_left(ticks, context.cutoff) - 1
         if position < 0 or values[position] is None:
             raise ValueError(f'missing feature for node {context.node} before {context.cutoff}')
-        return values[position]
+        return SelectedFeature(context.node, ticks[position], values[position])
+
+    def get_for(self, context):
+        return self.select(context).vector

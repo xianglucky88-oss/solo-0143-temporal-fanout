@@ -47,6 +47,10 @@
     {
       "workflow_id": "tombstone",
       "command": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "workflow_id": "attention",
+      "command": "python3 -B -m scripts.verify_attention"
     }
   ]
 }

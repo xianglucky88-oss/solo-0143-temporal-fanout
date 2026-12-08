@@ -72,6 +72,15 @@
         "temporalfanout/revisions.py",
         "temporalfanout/replay_batches.py"
       ]
+    },
+    {
+      "id": "attention",
+      "responsibility": "冻结修订上可训练的年龄档注意力聚合、整组 MSE 与偏置/特征版本梯度",
+      "paths": [
+        "temporalfanout/attention.py",
+        "scripts/attention_ref.py",
+        "scripts/verify_attention.py"
+      ]
     }
   ],
   "workflows": [
@@ -249,6 +258,26 @@
       "success": "删除时刻可读旧值，严格之后拒绝缺失",
       "failure": "旧快照仍保留历史特征",
       "verification": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "id": "attention",
+      "name": "年龄档可训练注意力聚合与梯度",
+      "entry": "AttentionTrainer.evaluate / attention_loss_and_gradients",
+      "module_ids": [
+        "attention",
+        "aggregation",
+        "sampling",
+        "revisions"
+      ],
+      "steps": [
+        "在冻结修订上沿用既有采样与逐跳严格截点",
+        "按父上下文范围做内积加年龄档偏置的 softmax 聚合并保留自身混合",
+        "按根出现位置与标签计算整组 MSE，返回各层年龄偏置与选中特征版本梯度",
+        "独立参考 1e-8、有限差分梯度率 1e-6、微批切分不变"
+      ],
+      "success": "向量、损失与梯度和同一采样结果的独立参考一致，微批切分不改变整组结果",
+      "failure": "档界或边界归属非法、标签数量不匹配、缺少被采样特征时拒绝",
+      "verification": "python3 -B -m scripts.verify_attention"
     }
   ],
   "complexity": {
@@ -262,7 +291,8 @@
       "迟到修正的读者隔离",
       "边撤回失败时保留整批状态",
       "历史视图分页续读",
-      "特征删除的时间边界"
+      "特征删除的时间边界",
+      "年龄档可训练注意力聚合与版本梯度"
     ]
   }
 }

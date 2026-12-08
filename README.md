@@ -44,6 +44,73 @@ for batch in loader.run([Context(10, 5), Context(50, 1), Context(10, 6)], 2):
 
 `python3 -B -m scripts.verify <workflow>` 可独立运行一个工作流。完整接口、数据契约和验证边界见 [PROJECT_SPEC.md](PROJECT_SPEC.md)。独立测试套件暂缓，仓库提供生产接口的有界工作流检查。
 
+## 可训练的年龄注意力聚合
+
+`embed` 对同一父上下文的采样边做等权均值。`temporalfanout.attention` 在**冻结修订**（`RevisionView` 的图与 `FeatureHistory`）上交付可训练的年龄档注意力，采样与逐跳严格截点完全沿用 `Sampler` 既有语义，不修改任何既有工作流。
+
+每条采样边 `e` 在其所属父上下文行内做 softmax（并行边作为各自条目分别参与）：
+
+```
+age(e)      = 父上下文 cutoff - 边事件时刻
+bin(e)      = AgeBins(boundaries, boundary).bin_of(age)   # 档界与边界归属由调用方给定
+logit(e)    = dot(h_parent, h_child) + bias[layer][bin(e)]
+weight(e)   = softmax(同一父行内各边 logit)
+pooled      = Σ_e weight(e) * h_child
+output      = self_weight * h_parent + (1 - self_weight) * pooled
+```
+
+无邻边的父行原样回传自身向量；`self_weight` 默认 `0.5`，与 `embed` 的混合语义一致。层数与 `Fanouts.sizes`（即 `SampledGraph.blocks` 的深度顺序）对齐，`biases[l]` 是第 `l` 层每个年龄档一个标量偏置。
+
+整组根按**每次出现的输入位置**与各自标签计算 MSE（默认 `reduction='mean'`，按根×维度取均；另支持 `'sum'`、`'root'`）。重复根共用局部向量但监督分别计入；反向传播返回：
+
+- `result.bias_gradients`：各层年龄档偏置梯度，形状与 `biases` 一致；
+- `result.feature_gradients`：被选中物理特征版本的梯度，键为 `(node, effective_time)`（普通 `FeatureTable` 为 `(node, None)`）；同一物理版本被多个上下文或多个微批使用时，贡献已合计；
+- `result.vectors` / `result.loss` / `result.context_gradients` / `result.weights` / `result.selected_versions` 等明细；结果对象也可按 `(vectors, loss, bias_gradients, feature_gradients)` 解包。
+
+```python
+from temporalfanout import (
+    TemporalLedger, EdgeUpdate, FeatureUpdate, Context, Edge, Fanouts, AgeBins,
+)
+
+ledger = TemporalLedger([10, 20, 30], feature_width=2, retain=8)
+view = ledger.commit(
+    expected=0,
+    edges=[EdgeUpdate('e1', Edge(10, 20, 1)),
+           EdgeUpdate('e2', Edge(10, 20, 3)),
+           EdgeUpdate('e3', Edge(20, 30, 2))],
+    features=[FeatureUpdate(10, 0, (2.0, 0.0)),
+              FeatureUpdate(20, 0, (0.0, 2.0)),
+              FeatureUpdate(30, 0, (4.0, 2.0))],
+)
+roots = [Context(10, 5), Context(10, 5)]          # 重复根：同向量，监督分别计入
+labels = [(1.0, 1.0), (2.0, 0.0)]
+bins = AgeBins((1, 3), boundary='upper')         # 边界值归入较高档；'lower' 归入较低档
+biases = [[0.0, 0.1, -0.1]] * 2                  # 2 个跳层 × 3 个档
+
+result = view.attention(roots, labels, Fanouts((2, 1)), bins,
+                        seed=4, biases=biases, microbatch_size=1)
+result.vectors             # 按根出现顺序排列的向量
+result.loss                # 整组 MSE
+result.bias_gradients      # 各层年龄偏置梯度
+result.feature_gradients   # {(node, effective): 梯度向量}，同版本贡献已合计
+```
+
+固定同一次采样结果做独立参考比对时，可直接使用低层入口：
+
+```python
+from temporalfanout import Sampler, attention_loss_and_gradients
+sample = Sampler(view.graph, Fanouts((8, 8)), seed=4).sample(roots)
+out = attention_loss_and_gradients(
+    sample, view.features, labels, bins, biases, graph=view.graph)
+```
+
+`AttentionTrainer(view, fanouts, bins, ...).evaluate(roots, labels, microbatch_size=k)`（或 `view.attention(..., microbatch_size=k)`）按连续位置切微批并按整组归一化累积，`k=None/1/2/...` 的向量、损失与梯度一致。验收检查（独立标量参考 1e−8、有限差分梯度率 1e−6、微批不变、并行边与边界归属、严格版本截点、重复根与版本合计）运行：
+
+```bash
+python3 -B -m scripts.verify_attention
+# 或经既有注册表：python3 -B -m scripts.verify attention
+```
+
 ### 快照隔离与时态回放
 
 ```python

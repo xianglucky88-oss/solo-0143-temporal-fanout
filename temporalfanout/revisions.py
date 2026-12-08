@@ -37,6 +37,27 @@ class RevisionView:
     def loader(self, fanouts, *, seed=0, self_weight=0.5):
         return BatchLoader(Sampler(self.graph, fanouts, seed), self.features, self_weight)
 
+    def attention(self, roots, labels, fanouts, age_bins, *, seed=0,
+                  self_weight=0.5, biases=None, microbatch_size=None,
+                  batch_size=None, reduction='mean'):
+        """Trainable age-binned attention aggregation on this frozen revision.
+
+        See :mod:`temporalfanout.attention` for the full contract.  Sampling
+        and strict as-of feature/edge cutoffs are the revision's existing
+        semantics; this returns an :class:`~temporalfanout.attention.AttentionResult`
+        with root vectors, MSE loss and gradients for the per-layer age biases
+        and the selected physical feature versions.
+        """
+        from .attention import AttentionTrainer
+
+        return AttentionTrainer(
+            self, fanouts, age_bins, seed=seed,
+            self_weight=self_weight, biases=biases,
+        ).evaluate(
+            roots, labels, microbatch_size=microbatch_size,
+            batch_size=batch_size, reduction=reduction,
+        )
+
 
 class TemporalLedger:
     """Commit late edge and feature edits together, retaining stable read snapshots."""

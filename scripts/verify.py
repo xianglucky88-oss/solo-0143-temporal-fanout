@@ -147,7 +147,14 @@ def feature_tombstone():
     return {'last_visible_cutoff': 1, 'masked_after': 1}
 
 
-WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate, 'partition': partition}
+def attention():
+    from scripts.verify_attention import run_checks
+
+    return run_checks()
+
+
+WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate,
+             'partition': partition, 'attention': attention}
 REVISION_CHECKS = {'asof': as_of_features, 'revisions': revision_isolation, 'atomic': revision_rejection,
                    'paging': keep_page_snapshot, 'tombstone': feature_tombstone}
 
