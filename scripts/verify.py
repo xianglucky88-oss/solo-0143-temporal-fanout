@@ -147,9 +147,103 @@ def feature_tombstone():
     return {'last_visible_cutoff': 1, 'masked_after': 1}
 
 
+def confluence():
+    from temporalfanout import (
+        ConfluenceLoader, ConfluenceReplay, EdgeUpdate, FeatureUpdate,
+        RelationPattern, TemporalLedger, confluence_vectors,
+    )
+
+    # Four-node topology: root 1, 甲 middle 2, 乙 middle 3, merge endpoint 4.
+    # Times near->far: 甲首 40 > 乙首 30 > 乙末 20 > 甲末 10; cutoff 50 is strict.
+    jf, jl, yf, yl = 'jia_first', 'jia_last', 'yi_first', 'yi_last'
+    pattern = RelationPattern(jf, jl, yf, yl)
+
+    def build(scale=1, *, baseline=True, gap=False):
+        ledger = TemporalLedger((1, 2, 3, 4), feature_width=2, retain=8)
+        edges = [
+            EdgeUpdate('jia_first_event', Edge(1, 2, 40 * scale, jf)),
+            EdgeUpdate('yi_first_event', Edge(1, 3, 30 * scale, yf)),
+            EdgeUpdate('yi_last_event', Edge(3, 4, 20 * scale, yl)),
+            EdgeUpdate('jia_last_event', Edge(2, 4, 10 * scale, jl)),
+        ]
+        features = []
+        if baseline:
+            features.append(FeatureUpdate(4, 0, (10.0, 1.0)))
+        features.append(FeatureUpdate(4, 10 * scale, (20.0, 3.0)))
+        features.append(FeatureUpdate(4, 25 * scale, (40.0, 5.0)))
+        if gap:
+            features.append(FeatureUpdate(4, 30 * scale, None))
+        return ledger, ledger.commit(expected=0, edges=edges, features=features)
+
+    _ledger, view = build()
+    roots = [Context(1, 50), Context(1, 50), Context(1, 40), Context(2, 50)]
+    expected = ((20.0, 3.0), (20.0, 3.0), (0.0, 0.0), (0.0, 0.0))
+    assert confluence_vectors(view, roots, pattern) == expected
+
+    # Pagination and chunking preserve root order, duplicates and vectors.
+    flattened = []
+    reader = ConfluenceReplay(view, roots, pattern)
+    cursor = None
+    pages = 0
+    while True:
+        page = reader.read(page_size=2, batch_size=1, cursor=cursor)
+        pages += 1
+        flattened.extend(vector for batch in page.batches for vector in batch.vectors)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert tuple(flattened) == expected and pages == 2
+    for batch_size in (1, 2, 3, 4):
+        loader = ConfluenceLoader(view, (jf, jl, yf, yl))
+        got = tuple(vector for batch in loader.run(roots, batch_size)
+                    for vector in batch.vectors)
+        assert got == expected
+
+    # No confluence (unknown relation slot or strict cutoff boundary) -> zero.
+    assert confluence_vectors(view, [Context(1, 50)],
+                              RelationPattern('missing', jl, yf, yl)) == ((0.0, 0.0),)
+    assert confluence_vectors(view, [Context(1, 40)], pattern) == ((0.0, 0.0),)
+
+    # Missing baseline and positive-duration gap reject the whole batch.
+    _lb, no_baseline = build(baseline=False)
+    with TestCase().assertRaises(ValueError):
+        confluence_vectors(no_baseline, [Context(1, 50)], pattern)
+    _lg, with_gap = build(gap=True)
+    with TestCase().assertRaises(ValueError):
+        confluence_vectors(with_gap, [Context(1, 50), Context(1, 50)], pattern)
+
+    # Relation retraction publishes a new revision; the frozen view stays stable.
+    ledger, old_view = build()
+    new_view = ledger.commit(expected=old_view.revision,
+                             edges=[EdgeUpdate('jia_last_event', None)])
+    assert confluence_vectors(old_view, [Context(1, 50)], pattern) == ((20.0, 3.0),)
+    assert confluence_vectors(new_view, [Context(1, 50)], pattern) == ((0.0, 0.0),)
+
+    # Untyped legacy edges keep the original relation-agnostic neighbor semantics.
+    legacy = TemporalGraph.build((1, 2, 3), [Edge(1, 3, 7)])
+    assert tuple(legacy.endpoint(o) for o in legacy.candidates(1, 50)) == ((3, 7),)
+    assert Edge(1, 2, 3).relation is None
+
+    # Uniform time-scale magnification leaves the exact vector unchanged.
+    _ls, scaled = build(scale=1_000_000)
+    assert confluence_vectors(scaled, [Context(1, 50_000_000)], pattern) == ((20.0, 3.0),)
+
+    return {
+        'canonical_vectors': expected[:2],
+        'paged_vectors': tuple(flattened),
+        'pages': pages,
+        'zero_without_confluence': True,
+        'missing_baseline_rejected': True,
+        'positive_gap_rejected': True,
+        'revision_isolation_and_retraction': True,
+        'legacy_untyped_semantics': True,
+        'scale_invariant_vector': True,
+    }
+
+
 WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate, 'partition': partition}
 REVISION_CHECKS = {'asof': as_of_features, 'revisions': revision_isolation, 'atomic': revision_rejection,
-                   'paging': keep_page_snapshot, 'tombstone': feature_tombstone}
+                   'paging': keep_page_snapshot, 'tombstone': feature_tombstone, 'confluence': confluence}
 
 
 if __name__ == '__main__':

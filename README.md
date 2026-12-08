@@ -59,3 +59,47 @@ remaining = reader.read(page_size=1, batch_size=1, cursor=page.next_cursor)
 ```
 
 修订同时包含事件边与特征，失败不发布部分改动。查询使用严格早于 `cutoff` 的边和特征版本。`retain` 约束可查询的历史索引，已取得的视图仍可使用。页游标绑定当前进程的修订视图、根序列及采样配置。
+
+### 时序约束的汇合路径特征
+
+逐跳邻查返回邻边；`temporalfanout.confluence` 在冻结修订上交付两条两跳路径汇合同一终点的特征。调用方按路径槽位指定四个互不相同的关系：
+
+```python
+from temporalfanout import (
+    Context, EdgeUpdate, FeatureUpdate, RelationPattern, TemporalLedger,
+    ConfluenceReplay, confluence_vectors,
+)
+
+# 根 1；甲中间 2；乙中间 3；汇合终点 4
+ledger = TemporalLedger([1, 2, 3, 4], feature_width=2, retain=8)
+view = ledger.commit(expected=0, edges=[
+    EdgeUpdate('jia_first', Edge(1, 2, 40, 'jia_first')),  # 甲首：最新
+    EdgeUpdate('yi_first',  Edge(1, 3, 30, 'yi_first')),    # 乙首
+    EdgeUpdate('yi_last',  Edge(3, 4, 20, 'yi_last')),    # 乙末
+    EdgeUpdate('jia_last', Edge(2, 4, 10, 'jia_last')),     # 甲末：最早
+], features=[
+    FeatureUpdate(4, 0, (10.0, 1.0)),   # 起点前基线
+    FeatureUpdate(4, 10, (20.0, 3.0)),
+    FeatureUpdate(4, 25, (40.0, 5.0)),
+])
+
+pattern = RelationPattern('jia_first', 'jia_last', 'yi_first', 'yi_last')
+roots = [Context(1, 50)]
+
+# 一次性按根取向量（根次序与重复项保留）
+vectors = confluence_vectors(view, roots, pattern)
+# => ((20.0, 3.0),)
+
+# 或像 BatchReplay 一样分页续读，游标绑定修订与查询
+reader = ConfluenceReplay(view, roots, pattern)
+page = reader.read(page_size=1, batch_size=1)
+rest = reader.read(page_size=1, batch_size=1, cursor=page.next_cursor) if page.next_cursor else None
+```
+
+匹配契约：根、两个中间点、终点两两互异；四个边位置分别匹配调用方指定的四种不同关系；四边时间均严格小于截点，并满足
+`甲首 > 乙首 > 乙末 > 甲末`。每个终点在多条候选证据中取**最晚完成（最大边时刻）、再最早开始（最小边时刻）**的一条。
+
+特征计算：对每个选中终点，取其 `FeatureHistory` 在左闭右开区间
+`[最早边时刻, 最晚边时刻)` 内按各特征版本生效时长加权的平均向量，减去该终点开始前（严格早于起点的最新版本）基线；各终点差值再按终点等权合并。无根汇合时返回宽度一致的零向量；任一选中终点缺失基线，或区间内存在正时长未覆盖/删除空档，整批抛出 `ValueError`（`ConfluenceRejected`）。
+
+关系就是 `Edge` 的可选第四字段 `relation`（也接受 `kind=`/`rel=`/`type=`/`label=` 别名）；关系事件可经 `TemporalLedger.commit` 登记、以同一 `event_id` 更正、以 `EdgeUpdate(event_id, None)` 撤销。不带关系的旧边 `relation is None`，`TemporalGraph.candidates` 的原邻查语义不变。`ConfluenceReplay` 的分页/切批不改变结果，游标拒绝绑定到不同修订或模式；`python3 -B -m scripts.verify confluence` 运行有界工作流检查。

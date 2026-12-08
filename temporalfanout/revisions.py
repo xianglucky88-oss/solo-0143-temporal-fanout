@@ -37,6 +37,23 @@ class RevisionView:
     def loader(self, fanouts, *, seed=0, self_weight=0.5):
         return BatchLoader(Sampler(self.graph, fanouts, seed), self.features, self_weight)
 
+    def confluence(self, roots, pattern=None, *extra_relations, relations=None, ordered=True):
+        """Page a temporally constrained confluence-path feature query.
+
+        Returns a :class:`~temporalfanout.confluence.ConfluenceReplay` bound to
+        this frozen revision; call ``read(page_size=..., batch_size=...)``.
+        """
+        from .confluence import ConfluenceReplay, resolve_pattern
+        spec = resolve_pattern(pattern, relations, extra_relations)
+        return ConfluenceReplay(self, roots, spec, ordered=ordered)
+
+    def confluence_vectors(self, roots, pattern=None, *extra_relations, relations=None,
+                            ordered=True):
+        """Materialize one confluence feature vector per root context."""
+        from .confluence import confluence_vectors, resolve_pattern
+        spec = resolve_pattern(pattern, relations, extra_relations)
+        return confluence_vectors(self, roots, spec, ordered=ordered)
+
 
 class TemporalLedger:
     """Commit late edge and feature edits together, retaining stable read snapshots."""
@@ -52,7 +69,8 @@ class TemporalLedger:
         self._lock = RLock()
 
     def _view(self, revision, edges, features):
-        return RevisionView(revision, TemporalGraph.build(self._nodes, edges.values()), FeatureHistory(features))
+        return RevisionView(revision, TemporalGraph.build(self._nodes, edges.values()),
+                            FeatureHistory(features, width=self._feature_width))
 
     def snapshot(self, revision=None):
         with self._lock:

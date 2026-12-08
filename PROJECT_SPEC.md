@@ -39,6 +39,7 @@
 | `remap` | `Sampler.sample` | 共享节点可因不同截止时间产生独立局部节点 | 重复输入根复用局部 ID 并保留原输入位置 |
 | `aggregate` | `embed` | 从外层向内层聚合得到按种子排列的向量 | 缺少任一被采样节点特征时拒绝整个批次 |
 | `partition` | `BatchLoader.run` | 同一个种子上下文在不同批尺寸下得到相同向量 | 非法批尺寸拒绝，空输入返回零批 |
+| `confluence` | `ConfluenceReplay.read` / `RevisionView.confluence_vectors` | 四种关系的时序约束汇合路径给出时长加权基线差向量，分页切批不变 | 无汇合返回零；缺基线或正时长空档拒绝整批；游标跨查询拒绝 |
 
 每个工作流由 `.project-runtime.json` 中的命令以实际公开接口执行，并输出结构化观察值。`compileall` 检查字节码构建。独立测试套件暂缓。
 
@@ -49,3 +50,14 @@
 - `TemporalLedger.commit` 执行边撤回失败时保留整批状态。保持原修订及邻接表。边界为陈旧提交或无效特征使整批失败。
 - `BatchReplay.read` 执行历史视图分页续读。旧视图可继续剩余页且向量保持一致。边界为游标拒绝绑定到不同的修订或查询。
 - `FeatureHistory.get_for` 执行特征删除的时间边界。删除时刻可读旧值，严格之后拒绝缺失。边界为旧快照仍保留历史特征。
+
+## 时序约束汇合路径特征（confluence）
+
+- `Edge` 增加可选 `relation` 标签；关系事件沿用 `TemporalLedger.commit` 的 `EdgeUpdate(event_id, Edge)` 登记、同事件更正与 `EdgeUpdate(event_id, None)` 撤销。`relation is None` 的无类型旧边继续走 `TemporalGraph.candidates` 原邻查语义，关系索引不改变按 `(时间, 邻居)` 的稳定排序。
+- `ConfluenceReplay(view, roots, pattern)` 与 `RevisionView.confluence_vectors` 在冻结修订上按 `Context(node, cutoff)` 查询。模式以路径槽位顺序给出四种互不相同的关系 `(甲首 R→甲中, 甲末 甲中→终点, 乙首 R→乙中, 乙末 乙中→终点)`，接受四元组、`RelationPattern`、槽位关键字或中文键映射。
+- 匹配要求根、两个中间点、终点两两互异；四边时间严格早于截点，并满足 `t_甲首 > t_乙首 > t_乙末 > t_甲末`。每个终点在候选证据中按 `(最大边时刻 降序, 最小边时刻 升序)` 选择唯一证据。
+- 对每个选中终点，在 `FeatureHistory` 的左闭右开区间 `[min 四边时刻, max 四边时刻)` 内按版本生效时长（相邻生效时刻之差，裁到区间）加权平均特征；基线为严格早于区间起点的最新非删除版本。终点差值按终点等权平均为根向量，维度取修订 `feature_width`。
+- 无根汇合返回零向量；选中终点缺基线或区间内存在正时长未覆盖/墓碑空档时，整批拒绝（`ConfluenceRejected`，`ValueError` 子类）。
+- `ConfluenceReplay.read(page_size, batch_size, cursor)` 保留根输入次序与重复位置，分页与切批尺寸不改变向量；`ReadCursor` 绑定修订号与含视图身份、根序列、模式、次序开关的请求哈希，跨修订/查询的游标被拒绝。
+- 性能契约：四节点拓扑与事件分布固定、每关系事件量扩至四倍且扩容后每关系至多 16,384 条时，预热视图查询耗时中位数不超过原六倍；事件与特征版本固定、全部时间尺度放大 1,000,000 倍时向量逐位相同且查询中位数不超过原两倍。实现以 `(源节点, 关系)` 的有序记录索引和带界选择避免笛卡尔枚举，权重以精确有理累加后转浮点保证尺度不变。
+- 验证入口：`python3 -B -m scripts.verify confluence`。

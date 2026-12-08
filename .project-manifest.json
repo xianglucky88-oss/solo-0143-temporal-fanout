@@ -72,6 +72,15 @@
         "temporalfanout/revisions.py",
         "temporalfanout/replay_batches.py"
       ]
+    },
+    {
+      "id": "confluence",
+      "responsibility": "按根和截点查询冻结修订中的时序约束汇合路径特征",
+      "paths": [
+        "temporalfanout/confluence.py",
+        "temporalfanout/merge_paths.py",
+        "temporalfanout/confluence_paths.py"
+      ]
     }
   ],
   "workflows": [
@@ -249,6 +258,28 @@
       "success": "删除时刻可读旧值，严格之后拒绝缺失",
       "failure": "旧快照仍保留历史特征",
       "verification": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "id": "confluence",
+      "name": "时序约束汇合路径特征",
+      "entry": "ConfluenceReplay.read / RevisionView.confluence_vectors",
+      "module_ids": [
+        "confluence",
+        "revisions",
+        "graph",
+        "aggregation"
+      ],
+      "steps": [
+        "在冻结修订中按根上下文与四种不同关系匹配两条经各自中间点汇合同一终点的路径",
+        "校验四边严格早于截点与甲首>乙首>乙末>甲末的时间次序及四节点互异",
+        "每个终点按最晚完成、再最早开始选取证据",
+        "对终点特征历史在[最早边时刻,最晚边时刻)内按生效时长加权平均并减去开始前基线",
+        "各终点等权合并；无汇合返回零；缺失基线或正时长空档拒绝整批",
+        "分页与切批保持根次序、重复项和向量一致"
+      ],
+      "success": "汇合特征向量准确且分页切批不变",
+      "failure": "缺失基线或正时长空档拒绝整批，游标拒绝跨修订或查询",
+      "verification": "python3 -B -m scripts.verify confluence"
     }
   ],
   "complexity": {
@@ -262,7 +293,10 @@
       "迟到修正的读者隔离",
       "边撤回失败时保留整批状态",
       "历史视图分页续读",
-      "特征删除的时间边界"
+      "特征删除的时间边界",
+      "关系索引与时序约束汇合路径匹配",
+      "生效时长加权特征窗口与基线差值",
+      "汇合证据选择与终点等权合并"
     ]
   }
 }
