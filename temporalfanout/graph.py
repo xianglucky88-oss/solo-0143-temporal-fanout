@@ -7,6 +7,11 @@ class TemporalGraph:
     def __init__(self, index, csr):
         self._index, self._csr = index, csr
 
+    @property
+    def nodes(self):
+        """Known node IDs in stable revision/index order."""
+        return tuple(self._index)
+
     @classmethod
     def build(cls, nodes, edges):
         index = positions(nodes)

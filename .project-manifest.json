@@ -72,6 +72,19 @@
         "temporalfanout/revisions.py",
         "temporalfanout/replay_batches.py"
       ]
+    },
+    {
+      "id": "first-edge",
+      "responsibility": "双修订隔离的首次有向连边候选对齐、标签窗口核验与种子无放回负例交付",
+      "paths": [
+        "temporalfanout/first_edge.py",
+        "temporalfanout/link_prediction.py",
+        "temporalfanout/training_batch.py",
+        "temporalfanout/edge_prediction.py",
+        "temporalfanout/labeled_batch.py",
+        "tests/test_first_edge.py",
+        "scripts/fuzz_first_edge.py"
+      ]
     }
   ],
   "workflows": [
@@ -249,6 +262,24 @@
       "success": "删除时刻可读旧值，严格之后拒绝缺失",
       "failure": "旧快照仍保留历史特征",
       "verification": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "id": "first_edge",
+      "name": "首次有向连边的双修订带标签批",
+      "entry": "deliver_first_edge_batch",
+      "module_ids": [
+        "first-edge",
+        "revisions",
+        "graph"
+      ],
+      "steps": [
+        "分别提交预测修订与标签核验修订并给出源、截点、窗口长度和水位",
+        "按预测修订严格早于截点的信息对齐候选与向量",
+        "窗口全覆盖后全部首连候选标正，剩余候选按种子无放回选负"
+      ],
+      "success": "标签、不可监督标记、负例候选数与纳入概率和独立参考一致",
+      "failure": "水位未覆盖窗口不得产生负例；标签补录截点前边只改标签用途",
+      "verification": "python3 -B -m scripts.verify first_edge"
     }
   ],
   "complexity": {

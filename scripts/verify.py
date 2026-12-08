@@ -72,6 +72,86 @@ def partition():
     return {'batch_counts': [len(alone), len(together)], 'same_root_vectors': True, 'root_count': len(roots)}
 
 
+def first_edge():
+    from temporalfanout import (
+        Edge, EdgeUpdate, FeatureUpdate, FirstEdgeBatchLoader,
+        FirstEdgeQuery, LabelWindowNotCovered, TemporalLedger,
+        deliver_first_edge_batch,
+    )
+    from unittest import TestCase
+
+    nodes = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+    pred_ledger = TemporalLedger(nodes, feature_width=2, retain=32)
+    pred_view = pred_ledger.commit(
+        expected=0,
+        edges=[EdgeUpdate('p12', Edge(1, 2, 1)), EdgeUpdate('p12b', Edge(1, 2, 9)),
+               EdgeUpdate('p13', Edge(1, 3, 8)), EdgeUpdate('p24', Edge(2, 4, 2))],
+        features=[FeatureUpdate(n, 0, (float(n), float(n) + 0.5)) for n in nodes]
+        + [FeatureUpdate(4, 10, (99.0, 99.0))])
+    label_ledger = TemporalLedger(nodes, feature_width=2, retain=32)
+    label_view = label_ledger.commit(
+        expected=0,
+        edges=[EdgeUpdate('l14late', Edge(1, 4, 6)),
+               EdgeUpdate('l15left', Edge(1, 5, 10)),
+               EdgeUpdate('l16', Edge(1, 6, 12)),
+               EdgeUpdate('l17right_end', Edge(1, 7, 15)),
+               EdgeUpdate('l210', Edge(2, 10, 3))],
+        features=[FeatureUpdate(n, 0, (float(n), float(n) + 0.5)) for n in nodes])
+
+    batch = deliver_first_edge_batch(
+        pred_view, label_view, source=1, cutoff=10, window_length=5,
+        watermark=15, seed=123, negative_count=2)
+    assert batch.candidate_nodes == (4, 5, 6, 7, 8, 9, 10)
+    assert batch.by_node(4).vector == (4.0, 4.5)  # cutoff-exact version excluded
+    assert batch.unsupervised_nodes == (4,)
+    assert batch.positive_nodes == (5, 6)
+    assert batch.negative_pool_nodes == (7, 8, 9, 10)
+    assert batch.negative_candidate_count == 4
+    assert abs(batch.inclusion_probability - 0.5) <= 1e-10
+    assert batch.negative_count == 2 and len(set(batch.negative_nodes)) == 2
+    assert set(batch.negative_nodes) <= {7, 8, 9, 10}
+    # Seeded repetition and alias/loader/query entry points align.
+    assert batch == deliver_first_edge_batch(
+        pred_view, label_view, 1, 10, 5, 15, seed=123, negative_count=2)
+    aliased = deliver_first_edge_batch(
+        pred_view, label_view, source_node=1, prediction_cutoff=10, horizon=5,
+        label_watermark=15, rng_seed=123, num_negatives=2)
+    assert aliased.negative_nodes == batch.negative_nodes
+    loader = FirstEdgeBatchLoader(pred_view, label_view, seed=123, negative_count=2)
+    assert loader.deliver(FirstEdgeQuery(1, 10, 5, 15)).negative_nodes == batch.negative_nodes
+    # Incomplete watermark: no negatives; strict mode rejects.
+    incomplete = deliver_first_edge_batch(
+        pred_view, label_view, 1, 10, 5, 14, seed=123, negative_count=2)
+    assert not incomplete.coverage_complete and incomplete.negative_count == 0
+    assert incomplete.sample_nodes == (5, 6)
+    with TestCase().assertRaises(LabelWindowNotCovered):
+        deliver_first_edge_batch(pred_view, label_view, 1, 10, 5, 14, strict_coverage=True)
+    # Label-only late correction isolates the candidate without touching P.
+    label_view2 = label_ledger.commit(
+        expected=label_view.revision, edges=[EdgeUpdate('l19late', Edge(1, 9, 2))])
+    relabeled = deliver_first_edge_batch(
+        pred_view, label_view2, 1, 10, 5, 15, seed=123, negative_count=2)
+    assert relabeled.unsupervised_nodes == (4, 9)
+    assert relabeled.candidate_nodes == batch.candidate_nodes
+    assert relabeled.candidate_vectors == batch.candidate_vectors
+    return {
+        'candidate_nodes': list(batch.candidate_nodes),
+        'source_vector': list(batch.source_vector),
+        'candidate_vectors': [list(v) for v in batch.candidate_vectors],
+        'positive_nodes': list(batch.positive_nodes),
+        'unsupervised_nodes': list(batch.unsupervised_nodes),
+        'negative_pool_candidates': batch.negative_candidate_count,
+        'negative_nodes': list(batch.negative_nodes),
+        'negative_count': batch.negative_count,
+        'inclusion_probability': batch.inclusion_probability,
+        'coverage_complete': batch.coverage_complete,
+        'incomplete_watermark_negatives': incomplete.negative_count,
+        'late_correction_unsupervised': list(relabeled.unsupervised_nodes),
+        'prediction_set_and_vectors_unchanged': True,
+        'seed_reproducible': True,
+    }
+
+
 def graph_revisions():
     from temporalfanout import EdgeUpdate, FeatureUpdate, TemporalLedger
 
@@ -147,7 +227,8 @@ def feature_tombstone():
     return {'last_visible_cutoff': 1, 'masked_after': 1}
 
 
-WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate, 'partition': partition}
+WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate,
+             'partition': partition, 'first_edge': first_edge}
 REVISION_CHECKS = {'asof': as_of_features, 'revisions': revision_isolation, 'atomic': revision_rejection,
                    'paging': keep_page_snapshot, 'tombstone': feature_tombstone}
 
