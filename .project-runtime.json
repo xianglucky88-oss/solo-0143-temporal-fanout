@@ -1,0 +1,32 @@
+{
+  "language": "Python 3.11.2",
+  "platform": "Linux",
+  "project_shape": "library",
+  "source_extensions": [
+    ".py"
+  ],
+  "testing": "deferred",
+  "build_command": "python3 -m compileall -q temporalfanout scripts",
+  "workflow_checks": [
+    {
+      "workflow_id": "index",
+      "command": "python3 -B -m scripts.verify index"
+    },
+    {
+      "workflow_id": "fanout",
+      "command": "python3 -B -m scripts.verify fanout"
+    },
+    {
+      "workflow_id": "remap",
+      "command": "python3 -B -m scripts.verify remap"
+    },
+    {
+      "workflow_id": "aggregate",
+      "command": "python3 -B -m scripts.verify aggregate"
+    },
+    {
+      "workflow_id": "partition",
+      "command": "python3 -B -m scripts.verify partition"
+    }
+  ]
+}

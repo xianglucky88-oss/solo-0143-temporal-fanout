@@ -1,0 +1,169 @@
+{
+  "name": "Temporal Fanout",
+  "project_shape": "library",
+  "modules": [
+    {
+      "id": "graph",
+      "responsibility": "构建并查询按时间排列的稀疏邻接索引",
+      "paths": [
+        "temporalfanout/edge.py",
+        "temporalfanout/node_ids.py",
+        "temporalfanout/csr.py",
+        "temporalfanout/graph_build.py",
+        "temporalfanout/windows.py",
+        "temporalfanout/graph.py",
+        "temporalfanout/fixtures.py"
+      ]
+    },
+    {
+      "id": "sampling",
+      "responsibility": "截点约束、随机子流、无放回抽样与逐跳扩展",
+      "paths": [
+        "temporalfanout/plans.py",
+        "temporalfanout/seeding.py",
+        "temporalfanout/draw.py",
+        "temporalfanout/expansion.py",
+        "temporalfanout/sampler.py",
+        "temporalfanout/frontier.py"
+      ]
+    },
+    {
+      "id": "mapping",
+      "responsibility": "时态上下文、根次序及局部层图",
+      "paths": [
+        "temporalfanout/context.py",
+        "temporalfanout/contexts.py",
+        "temporalfanout/blocks.py",
+        "temporalfanout/materialize.py",
+        "temporalfanout/sampled.py",
+        "temporalfanout/roots.py"
+      ]
+    },
+    {
+      "id": "aggregation",
+      "responsibility": "特征连接、逐层均值和根向量回读",
+      "paths": [
+        "temporalfanout/vectors.py",
+        "temporalfanout/feature_table.py",
+        "temporalfanout/feature_join.py",
+        "temporalfanout/reducers.py",
+        "temporalfanout/blending.py",
+        "temporalfanout/layers.py",
+        "temporalfanout/readout.py",
+        "temporalfanout/aggregation.py"
+      ]
+    },
+    {
+      "id": "runtime",
+      "responsibility": "批次和采样计数",
+      "paths": [
+        "temporalfanout/__init__.py",
+        "temporalfanout/partition.py",
+        "temporalfanout/sample_stats.py",
+        "temporalfanout/batch.py",
+        "temporalfanout/loader.py"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "index",
+      "name": "稀疏邻接与因果截点查询",
+      "entry": "TemporalGraph.build",
+      "module_ids": [
+        "graph",
+        "sampling",
+        "mapping",
+        "runtime"
+      ],
+      "steps": [
+        "通过 TemporalGraph.build 提交对应输入",
+        "乱序输入按节点和时间形成稳定窗口"
+      ],
+      "success": "乱序输入按节点和时间形成稳定窗口",
+      "failure": "拒绝未知节点，严格截点剔除同时间边",
+      "verification": "python3 -B -m scripts.verify index"
+    },
+    {
+      "id": "fanout",
+      "name": "按跳预算与时间递减的邻域抽样",
+      "entry": "Sampler.sample",
+      "module_ids": [
+        "graph",
+        "sampling",
+        "mapping",
+        "runtime"
+      ],
+      "steps": [
+        "通过 Sampler.sample 提交对应输入",
+        "固定种子复现逐跳采样且不访问未来边"
+      ],
+      "success": "固定种子复现逐跳采样且不访问未来边",
+      "failure": "度数为零及预算为零时保留种子映射",
+      "verification": "python3 -B -m scripts.verify fanout"
+    },
+    {
+      "id": "remap",
+      "name": "多根局部图与时间上下文映射",
+      "entry": "Sampler.sample",
+      "module_ids": [
+        "mapping",
+        "sampling",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "通过 Sampler.sample 提交对应输入",
+        "共享节点可因不同截止时间产生独立局部节点"
+      ],
+      "success": "共享节点可因不同截止时间产生独立局部节点",
+      "failure": "重复输入根复用局部 ID 并保留原输入位置",
+      "verification": "python3 -B -m scripts.verify remap"
+    },
+    {
+      "id": "aggregate",
+      "name": "按层局部图聚合",
+      "entry": "embed",
+      "module_ids": [
+        "aggregation",
+        "mapping",
+        "graph",
+        "runtime"
+      ],
+      "steps": [
+        "通过 embed 提交对应输入",
+        "从外层向内层聚合得到按种子排列的向量"
+      ],
+      "success": "从外层向内层聚合得到按种子排列的向量",
+      "failure": "缺少任一被采样节点特征时拒绝整个批次",
+      "verification": "python3 -B -m scripts.verify aggregate"
+    },
+    {
+      "id": "partition",
+      "name": "批次切分与稳定采样",
+      "entry": "BatchLoader.run",
+      "module_ids": [
+        "runtime",
+        "sampling",
+        "mapping",
+        "aggregation"
+      ],
+      "steps": [
+        "通过 BatchLoader.run 提交对应输入",
+        "同一个种子上下文在不同批尺寸下得到相同向量"
+      ],
+      "success": "同一个种子上下文在不同批尺寸下得到相同向量",
+      "failure": "非法批尺寸拒绝，空输入返回零批",
+      "verification": "python3 -B -m scripts.verify partition"
+    }
+  ],
+  "complexity": {
+    "mechanisms": [
+      "稀疏邻接与因果截点查询",
+      "按跳预算与时间递减的邻域抽样",
+      "多根局部图与时间上下文映射",
+      "按层局部图聚合",
+      "批次切分与稳定采样"
+    ]
+  }
+}
