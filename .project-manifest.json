@@ -72,6 +72,14 @@
         "temporalfanout/revisions.py",
         "temporalfanout/replay_batches.py"
       ]
+    },
+    {
+      "id": "incremental",
+      "responsibility": "跨修订增量查询、订正影响分析与读取计量",
+      "paths": [
+        "temporalfanout/delta.py",
+        "temporalfanout/metering.py"
+      ]
     }
   ],
   "workflows": [
@@ -249,6 +257,25 @@
       "success": "删除时刻可读旧值，严格之后拒绝缺失",
       "failure": "旧快照仍保留历史特征",
       "verification": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "id": "incremental",
+      "name": "跨修订的增量订正查询",
+      "entry": "IncrementalQuery.read",
+      "module_ids": [
+        "incremental",
+        "revisions",
+        "sampling",
+        "aggregation"
+      ],
+      "steps": [
+        "freeze_query 固化旧修订批次的向量、闭包、逐跳事件与特征选择",
+        "build_correction 仅以清单描述边撤回/更正与特征版本变化，按需附带邻接或特征载荷",
+        "IncrementalQuery.read 按位置返回未变、仅特征订正与邻接订正根"
+      ],
+      "success": "逐跳事件与直接查询新修订一致，向量绝对误差不超过 1e-10，部分受影响批次读取字节与 CPU 均低于直接查询",
+      "failure": "缺少邻接或特征载荷的订正根被拒绝，订正包与固化修订不匹配被拒绝",
+      "verification": "python3 -B -m scripts.verify incremental"
     }
   ],
   "complexity": {
@@ -262,7 +289,8 @@
       "迟到修正的读者隔离",
       "边撤回失败时保留整批状态",
       "历史视图分页续读",
-      "特征删除的时间边界"
+      "特征删除的时间边界",
+      "跨修订的增量订正查询"
     ]
   }
 }

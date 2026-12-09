@@ -15,10 +15,12 @@ class Sampler:
     def sample(self, roots):
         table = ContextTable()
         ids = map_roots(self.graph, table, roots)
-        frontier, blocks = unique(ids), []
+        frontier, blocks, event_ids = unique(ids), [], []
         for depth, count in enumerate(self.fanouts.sizes):
-            adjacency = (expand(self.graph, table, target, count, self.seed, depth) for target in frontier)
-            block = materialize_block(frontier, adjacency)
+            adjacency = (expand(self.graph, table, target, count, self.seed, depth)
+                         for target in frontier)
+            block, names = materialize_block(frontier, adjacency)
             blocks.append(block)
+            event_ids.append(names)
             frontier = next_frontier(block)
-        return SampledGraph(table.freeze(), ids, tuple(blocks))
+        return SampledGraph(table.freeze(), ids, tuple(blocks), tuple(event_ids))

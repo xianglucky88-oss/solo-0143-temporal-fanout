@@ -8,3 +8,4 @@ class SampledGraph:
     contexts: tuple[Context, ...]
     root_ids: tuple[int, ...]
     blocks: tuple[LayerBlock, ...]
+    event_ids: tuple = None

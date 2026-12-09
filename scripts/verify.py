@@ -147,9 +147,161 @@ def feature_tombstone():
     return {'last_visible_cutoff': 1, 'masked_after': 1}
 
 
+def incremental_correction():
+    from dataclasses import replace
+    from time import process_time
+
+    from temporalfanout import (EdgeUpdate, FeatureUpdate, MeteredFeatures,
+                                MeteredGraph, ReadMeter, TemporalLedger,
+                                build_correction, freeze_query, run_direct)
+    from temporalfanout.delta import IncrementalQuery, _events_for_root
+
+    ledger = TemporalLedger([10, 20, 30, 40, 50], feature_width=2, retain=8)
+    first = ledger.commit(
+        expected=0,
+        edges=[EdgeUpdate('e1', Edge(10, 20, 1)), EdgeUpdate('e2', Edge(10, 30, 2)),
+               EdgeUpdate('e3', Edge(20, 40, 3)), EdgeUpdate('e4', Edge(30, 40, 4)),
+               EdgeUpdate('e5', Edge(10, 50, 5))],
+        features=[FeatureUpdate(node, 0, (float(node), float(node) + 1.0))
+                  for node in (10, 20, 30, 40, 50)])
+    roots = [Context(10, 6), Context(20, 5), Context(30, 5), Context(10, 6),
+             Context(50, 9), Context(20, 5)]
+    fanouts = Fanouts((2, 1))
+    frozen = freeze_query(first, roots, fanouts, seed=7)
+    _, direct_before = run_direct(first, roots, fanouts, seed=7)
+    assert tuple(record.vector for record in frozen.records) == direct_before
+    # duplicate roots keep their request positions and local semantics
+    assert frozen.records[0].vector == frozen.records[3].vector
+    assert frozen.records[1].vector == frozen.records[5].vector
+
+    second = ledger.commit(expected=1,
+                           edges=[EdgeUpdate('e1', None), EdgeUpdate('e6', Edge(10, 40, 1))],
+                           features=[FeatureUpdate(30, 0, (7.0, 7.0))])
+    full_package = build_correction(first, second, adjacency_payload=True,
+                                    feature_payload=True)
+    query = IncrementalQuery(frozen, full_package)
+    direct_sampled, direct_after = run_direct(second, roots, fanouts, seed=7)
+    deltas = query.read()
+    assert [delta.position for delta in deltas] == list(range(len(roots)))
+    for delta, want in zip(deltas, direct_after):
+        assert all(abs(a - b) <= 1e-10 for a, b in zip(delta.vector, want, strict=True))
+    direct_events = [_events_for_root(direct_sampled, local)
+                     for local in direct_sampled.root_ids]
+    assert [delta.hop_events for delta in deltas] == direct_events
+    for delta in deltas:  # the retracted sampled edge never comes back
+        assert all('e1' not in hop for hop in delta.hop_events)
+
+    # feature-only package without adjacency payload still completes
+    feature_ledger, feature_first = graph_revisions()
+    feature_roots = [Context(10, 4), Context(10, 5)]
+    feature_frozen = freeze_query(feature_first, feature_roots, Fanouts((1,)), seed=0)
+    feature_second = feature_ledger.commit(expected=1,
+                                           features=[FeatureUpdate(10, 0, (7.,))])
+    feature_package = build_correction(feature_first, feature_second,
+                                       feature_payload=True)
+    assert not feature_package.has_adjacency_payload
+    feature_deltas = IncrementalQuery(feature_frozen, feature_package).read()
+    _, feature_direct = run_direct(feature_second, feature_roots, Fanouts((1,)), seed=0)
+    assert all(abs(a - b) <= 1e-10 for delta, want in zip(feature_deltas, feature_direct)
+               for a, b in zip(delta.vector, want, strict=True))
+
+    # manifest-only package: an invisible correction leaves roots resolvable with
+    # no adjacency or feature payload at all
+    invisible = ledger.commit(expected=2, edges=[EdgeUpdate('late', Edge(40, 50, 8))])
+    invisible_package = build_correction(second, invisible)
+    refrozen = freeze_query(second, roots, fanouts, seed=7)
+    invisible_query = IncrementalQuery(refrozen, invisible_package)
+    unaffected = [position for position, status in enumerate(invisible_query.statuses)
+                  if status == 'unchanged']
+    assert unaffected
+    originals = {record.root: record.vector for record in refrozen.records}
+    for delta in invisible_query.read(unaffected):
+        assert delta.vector == originals[delta.root]
+
+    # missing adjacency/feature payloads are rejected rather than silently wrong
+    bare = build_correction(first, second)
+    with TestCase().assertRaises(ValueError):
+        IncrementalQuery(frozen, bare).read()
+    feature_bare = build_correction(feature_first, feature_second)
+    with TestCase().assertRaises(ValueError):
+        IncrementalQuery(feature_frozen, feature_bare).read()
+
+    # old revision remains independently readable after the new one is published
+    _, old_reread = run_direct(first, roots, fanouts, seed=7)
+    assert old_reread == direct_before
+
+    # re-batching and reordering keep position-aligned results
+    split_vectors = []
+    for start in range(0, len(roots), 2):
+        sub = freeze_query(first, roots[start:start + 2], fanouts, seed=7)
+        split_vectors.extend(
+            delta.vector for delta in
+            IncrementalQuery(sub, build_correction(first, second,
+                                                   adjacency_payload=True,
+                                                   feature_payload=True)).read())
+    for delta, vector in zip(deltas, split_vectors):
+        assert all(abs(a - b) <= 1e-10 for a, b in zip(delta.vector, vector, strict=True))
+
+    # actual byte and CPU cost: wide batch with only a few affected roots
+    wide_nodes = list(range(100, 160))
+    wide_ledger = TemporalLedger(wide_nodes, feature_width=4, retain=8)
+    wide_edges = [EdgeUpdate(f'ev-{source}-{k}', Edge(source, source + 1 + k, t))
+                  for source in range(100, 150) for k, t in enumerate((1, 2, 3))]
+    wide_features = [FeatureUpdate(node, 0, tuple(float(node + k) for k in range(4)))
+                     for node in wide_nodes]
+    wide_first = wide_ledger.commit(expected=0, edges=wide_edges, features=wide_features)
+    wide_roots = [Context(100 + (i % 50), 10 - (i % 9)) for i in range(64)]
+    wide_frozen = freeze_query(wide_first, wide_roots, fanouts, seed=11)
+    wide_second = wide_ledger.commit(
+        expected=1, edges=[EdgeUpdate('ev-100-0', None)],
+        features=[FeatureUpdate(100, 0, (0.5, 0.5, 0.5, 0.5))])
+    direct_meter, direct_cpu = ReadMeter(), []
+    for _ in range(5):
+        meter = ReadMeter()
+        start = process_time()
+        run_direct(wide_second, wide_roots, fanouts, seed=11, meter=meter)
+        direct_cpu.append(process_time() - start)
+        direct_meter = meter
+    inc_meter, inc_cpu = ReadMeter(), []
+    for _ in range(5):
+        meter = ReadMeter()
+        metered_package = replace(
+            build_correction(wide_first, wide_second, adjacency_payload=True,
+                             feature_payload=True),
+            adjacency_graph=MeteredGraph(wide_second.graph, meter),
+            feature_history=MeteredFeatures(wide_second.features, meter))
+        start = process_time()
+        IncrementalQuery(wide_frozen, metered_package).read()
+        inc_cpu.append(process_time() - start)
+        inc_meter = meter
+    affected = sum(status != 'unchanged'
+                   for status in IncrementalQuery(
+                       wide_frozen, build_correction(wide_first, wide_second,
+                                                     adjacency_payload=True,
+                                                     feature_payload=True)).statuses)
+    assert inc_meter.bytes_read < direct_meter.bytes_read
+    assert min(inc_cpu) < min(direct_cpu)
+    return {
+        'statuses': list(query.statuses),
+        'vectors_match_direct': True,
+        'hop_events_match_direct': True,
+        'feature_only_without_adjacency': True,
+        'invisible_correction_unaffected_positions': unaffected,
+        'payload_gaps_rejected': True,
+        'old_revision_stable': True,
+        'rebatch_invariant': True,
+        'affected_roots': affected,
+        'direct_bytes': direct_meter.bytes_read,
+        'incremental_bytes': inc_meter.bytes_read,
+        'byte_ratio': round(inc_meter.bytes_read / direct_meter.bytes_read, 6),
+        'cpu_ratio': round(min(inc_cpu) / min(direct_cpu), 6),
+    }
+
+
 WORKFLOWS = {'index': index, 'fanout': fanout, 'remap': remap, 'aggregate': aggregate, 'partition': partition}
 REVISION_CHECKS = {'asof': as_of_features, 'revisions': revision_isolation, 'atomic': revision_rejection,
-                   'paging': keep_page_snapshot, 'tombstone': feature_tombstone}
+                   'paging': keep_page_snapshot, 'tombstone': feature_tombstone,
+                   'incremental': incremental_correction}
 
 
 if __name__ == '__main__':

@@ -9,4 +9,4 @@ def expand(graph, table, local, count, seed, depth):
     picks = choose(candidates, count, random_for(seed, depth, target))
     for position in picks:
         node, time = graph.endpoint(position)
-        yield table.add(Context(node, time)), position
+        yield table.add(Context(node, time)), position, graph.event_id(position)

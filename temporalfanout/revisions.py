@@ -1,6 +1,8 @@
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from threading import RLock
+from types import MappingProxyType
+from typing import Mapping
 from uuid import UUID, uuid4
 
 from .edge import Edge
@@ -32,6 +34,8 @@ class RevisionView:
     revision: int
     graph: TemporalGraph
     features: FeatureHistory
+    edge_events: Mapping
+    feature_records: Mapping
     identity: UUID = field(default_factory=uuid4, init=False, repr=False, compare=False)
 
     def loader(self, fanouts, *, seed=0, self_weight=0.5):
@@ -52,7 +56,9 @@ class TemporalLedger:
         self._lock = RLock()
 
     def _view(self, revision, edges, features):
-        return RevisionView(revision, TemporalGraph.build(self._nodes, edges.values()), FeatureHistory(features))
+        graph = TemporalGraph.build(self._nodes, tuple(edges.items()))
+        return RevisionView(revision, graph, FeatureHistory(features),
+                            MappingProxyType(dict(edges)), MappingProxyType(dict(features)))
 
     def snapshot(self, revision=None):
         with self._lock:

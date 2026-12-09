@@ -24,3 +24,6 @@ class TemporalGraph:
 
     def endpoint(self, offset):
         return self._csr.neighbors[offset], self._csr.times[offset]
+
+    def event_id(self, offset):
+        return self._csr.event_ids[offset]

@@ -59,3 +59,23 @@ remaining = reader.read(page_size=1, batch_size=1, cursor=page.next_cursor)
 ```
 
 修订同时包含事件边与特征，失败不发布部分改动。查询使用严格早于 `cutoff` 的边和特征版本。`retain` 约束可查询的历史索引，已取得的视图仍可使用。页游标绑定当前进程的修订视图、根序列及采样配置。
+
+### 跨修订增量订正
+
+已交付的批次可固化为 `FrozenQuery`；新修订发布后，用 `build_correction` 生成订正包（变化清单始终包含，邻接/特征载荷按需附带），再由 `IncrementalQuery` 按原请求位置返回增量结果。
+
+```python
+from temporalfanout import (Context, EdgeUpdate, Fanouts, build_correction,
+                            freeze_query, IncrementalQuery)
+
+frozen = freeze_query(view, roots, Fanouts((2, 1)), seed=7)
+newer = ledger.commit(expected=view.revision, edges=[EdgeUpdate('e1', None)])
+package = build_correction(view, newer, adjacency_payload=True, feature_payload=True)
+for delta in IncrementalQuery(frozen, package).read():
+    print(delta.position, delta.status, delta.vector, delta.hop_events)
+```
+
+- `unchanged` 根返回固化向量与逐跳事件，无需任何载荷；订正在各跳均不可见且特征版本未变时同样适用。
+- `feature_corrected` 根复用旧邻接，仅读取受污染上下文的新特征，不供应邻接载荷即可完成。
+- `edge_corrected` 根在新修订图上独立重采样，逐跳事件与直接查询新修订完全一致，向量按位置对齐、切批与重排不变。
+- 缺少必要载荷或订正包基准与固化修订不符时明确拒绝。`scripts/verify.py incremental` 以计量读数验证部分受影响批次的字节与 CPU 均低于直接查询。
