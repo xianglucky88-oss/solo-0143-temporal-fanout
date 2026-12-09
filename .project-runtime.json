@@ -47,6 +47,26 @@
     {
       "workflow_id": "tombstone",
       "command": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "workflow_id": "fed_parity",
+      "command": "python3 -B -m scripts.verify fed_parity"
+    },
+    {
+      "workflow_id": "fed_crosssite",
+      "command": "python3 -B -m scripts.verify fed_crosssite"
+    },
+    {
+      "workflow_id": "fed_offline",
+      "command": "python3 -B -m scripts.verify fed_offline"
+    },
+    {
+      "workflow_id": "fed_versions",
+      "command": "python3 -B -m scripts.verify fed_versions"
+    },
+    {
+      "workflow_id": "fed_partition",
+      "command": "python3 -B -m scripts.verify fed_partition"
     }
   ]
 }

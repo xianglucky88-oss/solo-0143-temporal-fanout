@@ -14,3 +14,15 @@ from .replay_batches import BatchReplay, ReadCursor
 from .revisions import EdgeUpdate, StaleRevision, TemporalLedger
 
 __all__ += ['BatchReplay', 'EdgeUpdate', 'FeatureUpdate', 'ReadCursor', 'StaleRevision', 'TemporalLedger']
+
+from . import federation
+from .federation import (DataSite, FederatedBatch, FederatedFeatures, FederatedGraph,
+                         FederatedLoader, Federation, PinnedSite, RootResult, SiteCatalog,
+                         VersionCoverage)
+from .federation.errors import (FederationError, HistoryUnavailable, MissingFeature,
+                                RootUnavailable, SiteOffline, UnknownRevision)
+
+__all__ += ['DataSite', 'FederatedBatch', 'FederatedFeatures', 'FederatedGraph',
+            'FederatedLoader', 'Federation', 'FederationError', 'HistoryUnavailable',
+            'MissingFeature', 'PinnedSite', 'RootResult', 'RootUnavailable', 'SiteCatalog',
+            'SiteOffline', 'UnknownRevision', 'VersionCoverage', 'federation']

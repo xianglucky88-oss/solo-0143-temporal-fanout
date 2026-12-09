@@ -72,6 +72,23 @@
         "temporalfanout/revisions.py",
         "temporalfanout/replay_batches.py"
       ]
+    },
+    {
+      "id": "federation",
+      "responsibility": "站点版本目录与钉选、历史驻站的联邦路由及逐根隔离交付",
+      "paths": [
+        "temporalfanout/federation/__init__.py",
+        "temporalfanout/federation/catalog.py",
+        "temporalfanout/federation/data_site.py",
+        "temporalfanout/federation/pinned.py",
+        "temporalfanout/federation/handles.py",
+        "temporalfanout/federation/graph.py",
+        "temporalfanout/federation/features.py",
+        "temporalfanout/federation/federation.py",
+        "temporalfanout/federation/loader.py",
+        "temporalfanout/federation/results.py",
+        "temporalfanout/federation/errors.py"
+      ]
     }
   ],
   "workflows": [
@@ -249,6 +266,90 @@
       "success": "删除时刻可读旧值，严格之后拒绝缺失",
       "failure": "旧快照仍保留历史特征",
       "verification": "python3 -B -m scripts.verify tombstone"
+    },
+    {
+      "id": "fed_parity",
+      "name": "驻站历史的联邦扇出与合并视图数值等价",
+      "entry": "FederatedLoader.run",
+      "module_ids": [
+        "federation",
+        "sampling",
+        "aggregation",
+        "runtime"
+      ],
+      "steps": [
+        "按节点归属拆分边与特征到多个站点并分别钉选修订",
+        "在相同查询配置和种子下对比联邦逐根交付与合并完整视图"
+      ],
+      "success": "根向量逐分量绝对误差不超过 1e-10",
+      "failure": "候选边顺序或随机子流偏离合并视图即失败",
+      "verification": "python3 -B -m scripts.verify fed_parity"
+    },
+    {
+      "id": "fed_crosssite",
+      "name": "多跳邻域跨站与同节点不同截点",
+      "entry": "FederatedLoader.run",
+      "module_ids": [
+        "federation",
+        "sampling",
+        "mapping"
+      ],
+      "steps": [
+        "根的多跳邻居分布于不同站点，逐跳路由到邻居归属站",
+        "同一节点批内不同截点保留独立上下文并逐根返回"
+      ],
+      "success": "跨站多跳与重复根逐根交付正确",
+      "failure": "上下文串扰或跨站路由中断即失败",
+      "verification": "python3 -B -m scripts.verify fed_crosssite"
+    },
+    {
+      "id": "fed_offline",
+      "name": "站点离线时逐根可用性隔离",
+      "entry": "FederatedLoader.run",
+      "module_ids": [
+        "federation",
+        "runtime"
+      ],
+      "steps": [
+        "下线根邻域所需站点后提交混合根批次",
+        "缺少必要历史资料的根标记暂不可用，其余根照常返回"
+      ],
+      "success": "可用根向量与离线前一致，故障根单独标记",
+      "failure": "单站离线导致整批拒绝或可用根结果改变即失败",
+      "verification": "python3 -B -m scripts.verify fed_offline"
+    },
+    {
+      "id": "fed_versions",
+      "name": "按站选定版本与历史视界边界",
+      "entry": "Federation",
+      "module_ids": [
+        "federation",
+        "revisions"
+      ],
+      "steps": [
+        "站点公布各修订的历史范围，调用方逐站钉选版本",
+        "超视界查询标记暂不可用，未知或已淘汰修订构建期拒绝"
+      ],
+      "success": "不同钉选给出各自修订的结果且边界查询被隔离",
+      "failure": "钉选缺失修订成功或视界外查询返回残缺数据即失败",
+      "verification": "python3 -B -m scripts.verify fed_versions"
+    },
+    {
+      "id": "fed_partition",
+      "name": "联邦批次切分与根次序",
+      "entry": "FederatedLoader.run",
+      "module_ids": [
+        "federation",
+        "runtime",
+        "sampling"
+      ],
+      "steps": [
+        "同一批根在不同批尺寸下逐根执行",
+        "保持输入顺序和重复位置，向量与切批方式独立"
+      ],
+      "success": "不同批尺寸下逐根向量完全一致且次序保留",
+      "failure": "非法批尺寸拒绝，空输入返回零批",
+      "verification": "python3 -B -m scripts.verify fed_partition"
     }
   ],
   "complexity": {
@@ -262,7 +363,10 @@
       "迟到修正的读者隔离",
       "边撤回失败时保留整批状态",
       "历史视图分页续读",
-      "特征删除的时间边界"
+      "特征删除的时间边界",
+      "站点版本目录与钉选",
+      "历史驻站的联邦路由",
+      "逐根隔离交付与离线降级"
     ]
   }
 }

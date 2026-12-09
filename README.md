@@ -59,3 +59,35 @@ remaining = reader.read(page_size=1, batch_size=1, cursor=page.next_cursor)
 ```
 
 修订同时包含事件边与特征，失败不发布部分改动。查询使用严格早于 `cutoff` 的边和特征版本。`retain` 约束可查询的历史索引，已取得的视图仍可使用。页游标绑定当前进程的修订视图、根序列及采样配置。
+
+## 驻站历史的联邦扇出
+
+边事件和特征记录保存在各自站点，不需要先汇集成一份历史视图。每个站点公布归属节点及各修订的历史范围（`VersionCoverage(start, horizon)`），调用方逐站钉选版本；多跳邻域跨站时由联邦路由到邻居归属站，原始记录不出站，只回传采样句柄与所需特征向量。
+
+```python
+from temporalfanout import Context, Edge, EdgeUpdate, Fanouts, FeatureUpdate
+from temporalfanout import DataSite, Federation
+
+nodes = (10, 20, 30, 40)
+alpha = DataSite('alpha', [10, 40], nodes, feature_width=1, min_tick=-1, initial_horizon=10)
+beta = DataSite('beta', [20, 30], nodes, feature_width=1, min_tick=-1, initial_horizon=10)
+alpha.commit(expected=0, as_of=9,
+             edges=[EdgeUpdate('a0', Edge(10, 20, 3))],
+             features=[FeatureUpdate(10, -1, (1.,)), FeatureUpdate(40, -1, (7.,))])
+beta.commit(expected=0, as_of=9,
+            edges=[EdgeUpdate('b0', Edge(20, 30, 2))],
+            features=[FeatureUpdate(20, -1, (3.,)), FeatureUpdate(30, -1, (5.,))])
+
+# 逐站选定修订；未知或已淘汰修订在此处直接拒绝
+federation = Federation([alpha, beta], selection={'alpha': 1, 'beta': 1})
+for batch in federation.loader(Fanouts((2, 1)), seed=4).run([Context(10, 9), Context(10, 4)], 2):
+    for result in batch.results:
+        if result.available:
+            print(result.root, result.vector)
+        else:
+            print(result.root, '暂不可用:', result.kind, result.reason)
+```
+
+同一节点在批内带不同截点时保留各自的时态上下文；站点离线或钉选修订的视界无法覆盖某截点时，只有缺少必要历史资料的根被标记为暂不可用，同批其余根照常交付，恢复后同配置结果一致。与把同组修订汇集成完整视图（`federation.merged_baseline()`）相比，相同查询配置和种子下根向量逐分量绝对误差不超过 1e−10。
+
+`python3 -B -m scripts.verify federation` 运行联邦的五个有界工作流（数值等价、跨站多跳、离线隔离、版本与视界、批切分）。
